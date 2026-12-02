@@ -33,8 +33,13 @@ const mainFileList = ref<GameFileRecord[]>([])
 const audioFileLists = ref<Map<string, GameFileRecord[]>>(new Map())
 const activeAudioLangs = ref<Set<string>>(new Set())
 const loadingAudioLangs = ref<Set<string>>(new Set())
+let fileListController = new AbortController()
+
+onScopeDispose(() => fileListController.abort())
 
 function resetFileState() {
+  fileListController.abort()
+  fileListController = new AbortController()
   mainFileList.value = []
   audioFileLists.value = new Map()
   activeAudioLangs.value = new Set()
@@ -43,15 +48,10 @@ function resetFileState() {
   fileLoadError.value = null
 }
 
-watch(latestVersion, (v) => {
-  if (v && !selectedVersion.value)
-    selectedVersion.value = v
+watch([gameId, latestVersion], ([game, version], [previousGame]) => {
+  if (game !== previousGame || !selectedVersion.value)
+    selectedVersion.value = version
 }, { immediate: true })
-
-watch(gameId, () => {
-  selectedVersion.value = null
-  resetFileState()
-})
 
 const versionData = computed<VersionData | null>(() => {
   if (!selectedVersion.value || !versionsQuery.data.value)
@@ -122,7 +122,7 @@ watch(availableTabs, (tabs) => {
     activeTab.value = tabs[0].id
 }, { immediate: true })
 
-watch(selectedVersion, () => {
+watch([gameId, selectedVersion], () => {
   resetFileState()
   const tabs = availableTabs.value
   if (tabs.length && !tabs.some(t => t.id === activeTab.value))
@@ -223,17 +223,16 @@ const supportedAudioLangs = computed(() => {
   return game?.audioLangs ?? []
 })
 
-function mergeFiles(mainFiles: GameFileRecord[], audioLists: Map<string, GameFileRecord[]>) {
+const browserFiles = computed(() => {
   const vd = versionData.value
-  const gameSource = getGameZipSource(vd)
-  const merged = annotateZipSource(mainFiles, gameSource)
-  for (const lang of activeAudioLangs.value) {
-    const list = audioLists.get(lang)
+  let merged = annotateZipSource(mainFileList.value, getGameZipSource(vd))
+  for (const lang of supportedAudioLangs.value) {
+    const list = activeAudioLangs.value.has(lang) && audioFileLists.value.get(lang)
     if (list)
-      merged.push(...annotateZipSource(list, getVoiceZipSource(vd, lang)))
+      merged = merged.concat(annotateZipSource(list, getVoiceZipSource(vd, lang)))
   }
   return merged
-}
+})
 
 const browserAudioOptions = computed(() => {
   return supportedAudioLangs.value.map(lang => ({
@@ -245,57 +244,57 @@ const browserAudioOptions = computed(() => {
 })
 
 async function loadMainFileList(force: boolean = false) {
-  if (!selectedVersion.value || isLoadingFiles.value)
+  const version = selectedVersion.value
+  if (!version || isLoadingFiles.value)
     return
   if (!force && mainFileList.value.length > 0)
     return
   isLoadingFiles.value = true
   fileLoadError.value = null
+  const { signal } = fileListController
   try {
-    mainFileList.value = await fetchFileList(gameId.value, selectedVersion.value, 'pkg_version')
+    const list = await fetchFileList(gameId.value, version, 'pkg_version', signal)
+    if (!signal.aborted)
+      mainFileList.value = list
   }
   catch (e) {
-    fileLoadError.value = (e as Error).message
+    if (!signal.aborted)
+      fileLoadError.value = (e as Error).message
   }
   finally {
-    isLoadingFiles.value = false
+    if (!signal.aborted)
+      isLoadingFiles.value = false
   }
 }
 
 async function toggleAudioLang(lang: string) {
-  const active = new Set(activeAudioLangs.value)
-  if (active.has(lang)) {
-    active.delete(lang)
-    activeAudioLangs.value = active
+  const version = selectedVersion.value
+  if (!version || loadingAudioLangs.value.has(lang))
     return
-  }
 
-  active.add(lang)
-  activeAudioLangs.value = active
+  if (activeAudioLangs.value.delete(lang))
+    return
+
+  activeAudioLangs.value.add(lang)
 
   if (audioFileLists.value.has(lang))
     return
 
-  const loading = new Set(loadingAudioLangs.value)
-  loading.add(lang)
-  loadingAudioLangs.value = loading
-
+  loadingAudioLangs.value.add(lang)
+  const { signal } = fileListController
   try {
     const filename = AUDIO_LANG_FILES[lang]
-    const list = await fetchFileList(gameId.value, selectedVersion.value!, filename)
-    const newMap = new Map(audioFileLists.value)
-    newMap.set(lang, list)
-    audioFileLists.value = newMap
+    const list = await fetchFileList(gameId.value, version, filename, signal)
+    if (!signal.aborted)
+      audioFileLists.value.set(lang, list)
   }
   catch {
-    const next = new Set(activeAudioLangs.value)
-    next.delete(lang)
-    activeAudioLangs.value = next
+    if (!signal.aborted)
+      activeAudioLangs.value.delete(lang)
   }
   finally {
-    const nextLoading = new Set(loadingAudioLangs.value)
-    nextLoading.delete(lang)
-    loadingAudioLangs.value = nextLoading
+    if (!signal.aborted)
+      loadingAudioLangs.value.delete(lang)
   }
 }
 
@@ -365,7 +364,7 @@ function onExtractZipFile(payload: { file: GameFileRecord, version: string }) {
 
 const currentFileSource = computed<FileBrowserSource>(() => ({
   version: selectedVersion.value ?? '',
-  files: mergeFiles(mainFileList.value, audioFileLists.value),
+  files: browserFiles.value,
   isLoading: isLoadingFiles.value,
   error: fileLoadError.value,
   decompressedPath: versionData.value?.decompressed_path ?? null,
@@ -521,6 +520,7 @@ function onBrowserLoad() {
 
       <FileBrowser
         v-else-if="activeTab === 'files'"
+        :key="gameId"
         :source-a="currentFileSource"
         @load="onBrowserLoad"
         @toggle-audio="toggleAudioLang"

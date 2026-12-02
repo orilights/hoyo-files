@@ -23,7 +23,7 @@ const latestVersion = computed(() => sortedVersionListDesc.value[0] ?? null)
 const diffVersionA = ref<string | null>(null)
 const diffVersionB = ref<string | null>(null)
 const activeAudioLangs = ref<Set<string>>(new Set())
-const loadingAudioLangs = ref<Set<string>>(new Set())
+const loadingAudioLangs = reactive(new Map<string, symbol>())
 
 const diffVersionMainFileLists = ref<Record<string, GameFileRecord[]>>({})
 const diffAudioFileLists = ref<Record<string, Record<string, GameFileRecord[]>>>({})
@@ -32,6 +32,9 @@ const diffVersionErrors = ref<Record<string, string | null>>({})
 const chunkManifestCache = ref<Record<string, ChunkManifest[]>>({})
 const diffVersionLoadTasks = new Map<string, Promise<void>>()
 const diffAudioLoadTasks = new Map<string, Promise<void>>()
+let fileListController = new AbortController()
+
+onScopeDispose(() => fileListController.abort())
 
 interface VersionTag {
   label: string
@@ -62,6 +65,8 @@ const versionTagsMap = computed<Map<string, VersionTag[]>>(() => {
 })
 
 function resetDiffState() {
+  fileListController.abort()
+  fileListController = new AbortController()
   diffVersionMainFileLists.value = {}
   diffAudioFileLists.value = {}
   loadingDiffVersions.value = new Set()
@@ -71,14 +76,6 @@ function resetDiffState() {
   diffAudioLoadTasks.clear()
 }
 
-watch(gameId, () => {
-  diffVersionA.value = null
-  diffVersionB.value = null
-  activeAudioLangs.value = new Set()
-  loadingAudioLangs.value = new Set()
-  resetDiffState()
-})
-
 function initDiffVersions() {
   const versions = sortedVersionListDesc.value
   if (versions.length < 2)
@@ -87,7 +84,14 @@ function initDiffVersions() {
   diffVersionA.value = versions[1]
 }
 
-watch(latestVersion, (version) => {
+watch([gameId, latestVersion], ([game, version], [previousGame]) => {
+  if (previousGame && game !== previousGame) {
+    diffVersionA.value = null
+    diffVersionB.value = null
+    activeAudioLangs.value.clear()
+    loadingAudioLangs.clear()
+    resetDiffState()
+  }
   if (version && (!diffVersionA.value || !diffVersionB.value))
     initDiffVersions()
 }, { immediate: true })
@@ -102,7 +106,7 @@ const browserAudioOptions = computed(() => {
     lang,
     label: AUDIO_LANG_LABELS[lang] ?? lang,
     active: activeAudioLangs.value.has(lang),
-    loading: loadingAudioLangs.value.has(lang),
+    loading: loadingAudioLangs.has(lang),
   }))
 })
 
@@ -111,7 +115,7 @@ function hasDiffMainFileList(version: string) {
 }
 
 function hasDiffAudioFileList(version: string, lang: string) {
-  return Object.hasOwn(diffAudioFileLists.value[version] ?? {}, lang)
+  return diffAudioFileLists.value[version]?.[lang] !== undefined
 }
 
 function mergeFiles(
@@ -120,12 +124,12 @@ function mergeFiles(
   version: string,
 ) {
   const vd = versionsQuery.data.value?.[version] ?? null
-  const gameSource = getGameZipSource(vd)
-  const merged = annotateZipSource(mainFiles, gameSource)
-  for (const lang of activeAudioLangs.value) {
-    const list = audioLists[lang]
-    if (list)
-      merged.push(...annotateZipSource(list, getVoiceZipSource(vd, lang)))
+  let merged = annotateZipSource(mainFiles, getGameZipSource(vd))
+  const a = diffVersionA.value
+  const b = diffVersionB.value
+  for (const lang of supportedAudioLangs.value) {
+    if (a && b && activeAudioLangs.value.has(lang) && hasDiffAudioFileList(a, lang) && hasDiffAudioFileList(b, lang))
+      merged = merged.concat(annotateZipSource(audioLists[lang], getVoiceZipSource(vd, lang)))
   }
   return merged
 }
@@ -135,12 +139,10 @@ async function loadDiffVersionFileList(version: string, force: boolean = false) 
     return
 
   const pendingTask = diffVersionLoadTasks.get(version)
-  if (pendingTask) {
-    await pendingTask
-    if (!force || hasDiffMainFileList(version))
-      return
-  }
+  if (pendingTask)
+    return pendingTask
 
+  const { signal } = fileListController
   const task = (async () => {
     const nextLoading = new Set(loadingDiffVersions.value)
     nextLoading.add(version)
@@ -148,23 +150,19 @@ async function loadDiffVersionFileList(version: string, force: boolean = false) 
     diffVersionErrors.value = { ...diffVersionErrors.value, [version]: null }
 
     try {
-      const fileList = await fetchFileList(gameId.value, version, 'pkg_version')
-      diffVersionMainFileLists.value = {
-        ...diffVersionMainFileLists.value,
-        [version]: fileList,
-      }
+      const fileList = await fetchFileList(gameId.value, version, 'pkg_version', signal)
+      if (!signal.aborted)
+        diffVersionMainFileLists.value[version] = fileList
     }
     catch (e) {
-      diffVersionErrors.value = {
-        ...diffVersionErrors.value,
-        [version]: (e as Error).message,
-      }
+      if (!signal.aborted)
+        diffVersionErrors.value[version] = (e as Error).message
     }
     finally {
-      const loading = new Set(loadingDiffVersions.value)
-      loading.delete(version)
-      loadingDiffVersions.value = loading
-      diffVersionLoadTasks.delete(version)
+      if (!signal.aborted) {
+        loadingDiffVersions.value.delete(version)
+        diffVersionLoadTasks.delete(version)
+      }
     }
   })()
 
@@ -178,22 +176,14 @@ async function ensureDiffAudioFileList(version: string, lang: string, force: boo
 
   const taskKey = `${version}:${lang}`
   const pendingTask = diffAudioLoadTasks.get(taskKey)
-  if (pendingTask) {
-    await pendingTask
-    if (!force || hasDiffAudioFileList(version, lang))
-      return
-  }
+  if (pendingTask)
+    return pendingTask
 
-  const filename = AUDIO_LANG_FILES[lang]
+  const { signal } = fileListController
   const task = (async () => {
-    const list = await fetchFileList(gameId.value, version, filename)
-    diffAudioFileLists.value = {
-      ...diffAudioFileLists.value,
-      [version]: {
-        ...(diffAudioFileLists.value[version] ?? {}),
-        [lang]: list,
-      },
-    }
+    const list = await fetchFileList(gameId.value, version, AUDIO_LANG_FILES[lang], signal)
+    if (!signal.aborted)
+      diffAudioFileLists.value[version] = { ...diffAudioFileLists.value[version], [lang]: list }
   })()
 
   diffAudioLoadTasks.set(taskKey, task)
@@ -202,59 +192,53 @@ async function ensureDiffAudioFileList(version: string, lang: string, force: boo
     await task
   }
   finally {
-    diffAudioLoadTasks.delete(taskKey)
+    if (!signal.aborted)
+      diffAudioLoadTasks.delete(taskKey)
   }
 }
 
-async function loadDiffSources(force: boolean = false) {
-  const versions = [...new Set([diffVersionA.value, diffVersionB.value].filter(Boolean) as string[])]
-  if (versions.length < 2)
+async function loadDiffAudioLang(lang: string, force: boolean = false) {
+  const a = diffVersionA.value
+  const b = diffVersionB.value
+  if (!a || !b)
     return
 
-  await Promise.all(versions.map(version => loadDiffVersionFileList(version, force)))
-
-  if (!activeAudioLangs.value.size)
-    return
-
-  await Promise.all(
-    versions.flatMap(version => [...activeAudioLangs.value].map(lang => ensureDiffAudioFileList(version, lang, force))),
+  const request = Symbol(lang)
+  loadingAudioLangs.set(lang, request)
+  const results = await Promise.allSettled(
+    [...new Set([a, b])].map(version => ensureDiffAudioFileList(version, lang, force)),
   )
+  if (loadingAudioLangs.get(lang) !== request)
+    return
+  loadingAudioLangs.delete(lang)
+  if (results.some(result => result.status === 'rejected'))
+    activeAudioLangs.value.delete(lang)
 }
 
-async function toggleAudioLang(lang: string) {
-  const active = new Set(activeAudioLangs.value)
-  if (active.has(lang)) {
-    active.delete(lang)
-    activeAudioLangs.value = active
+function loadDiffSources(force: boolean = false) {
+  const a = diffVersionA.value
+  const b = diffVersionB.value
+  if (!a || !b)
     return
-  }
 
-  active.add(lang)
-  activeAudioLangs.value = active
-
-  const loading = new Set(loadingAudioLangs.value)
-  loading.add(lang)
-  loadingAudioLangs.value = loading
-
-  try {
-    await loadDiffSources()
-  }
-  catch {
-    const next = new Set(activeAudioLangs.value)
-    next.delete(lang)
-    activeAudioLangs.value = next
-  }
-  finally {
-    const nextLoading = new Set(loadingAudioLangs.value)
-    nextLoading.delete(lang)
-    loadingAudioLangs.value = nextLoading
-  }
+  for (const version of new Set([a, b]))
+    void loadDiffVersionFileList(version, force)
+  for (const lang of activeAudioLangs.value)
+    void loadDiffAudioLang(lang, force)
 }
 
-watch([diffVersionA, diffVersionB], ([vA, vB], [oldA, oldB]) => {
-  if (vA === oldA && vB === oldB)
+function toggleAudioLang(lang: string) {
+  if (loadingAudioLangs.has(lang))
     return
-  if (vA && vB)
+  if (activeAudioLangs.value.delete(lang))
+    return
+
+  activeAudioLangs.value.add(lang)
+  void loadDiffAudioLang(lang)
+}
+
+watch([diffVersionA, diffVersionB], ([a, b]) => {
+  if (a && b)
     loadDiffSources()
 }, { immediate: true })
 
@@ -382,6 +366,7 @@ function onBrowserLoad() {
 
       <FileBrowser
         v-if="diffSourceA && diffSourceB"
+        :key="gameId"
         :source-a="diffSourceA"
         :source-b="diffSourceB"
         @load="onBrowserLoad"

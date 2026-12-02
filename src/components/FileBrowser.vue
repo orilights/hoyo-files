@@ -48,7 +48,7 @@ const emit = defineEmits<{
 const currentPath = ref<string[]>([])
 const searchQuery = ref('')
 const changeTypeFilter = ref<Exclude<ChangeType, 'unchanged'> | null>(null)
-const selectedFile = ref<BrowserFileItem | null>(null)
+const selectedFilePath = ref<string | null>(null)
 
 const sourceA = computed(() => props.sourceA)
 const sourceB = computed(() => props.sourceB ?? null)
@@ -58,17 +58,12 @@ const isLoading = computed(() => props.sourceA.isLoading || !!props.sourceB?.isL
 const error = computed(() => props.sourceA.error || props.sourceB?.error || null)
 
 watch(
-  () => [
-    props.sourceA.version,
-    props.sourceA.files,
-    props.sourceB?.version ?? null,
-    props.sourceB?.files ?? null,
-  ],
+  [() => props.sourceA.version, () => props.sourceB?.version],
   () => {
     currentPath.value = []
     searchQuery.value = ''
     changeTypeFilter.value = null
-    selectedFile.value = null
+    selectedFilePath.value = null
   },
 )
 
@@ -115,6 +110,26 @@ const browserFiles = computed<BrowserFileItem[]>(() => {
   return result.sort((a, b) => a.remoteName.localeCompare(b.remoteName))
 })
 
+const selectedFile = computed(() => {
+  const path = selectedFilePath.value
+  return path ? browserFiles.value.find(file => file.remoteName === path) ?? null : null
+})
+
+watch(browserFiles, (files) => {
+  if (!selectedFile.value)
+    selectedFilePath.value = null
+
+  // 关闭语音包后，回退到仍有文件的最近一级目录。
+  let path = currentPath.value
+  while (path.length) {
+    const prefix = `${path.join('/')}/`
+    if (files.some(file => file.remoteName.startsWith(prefix)))
+      break
+    path = path.slice(0, -1)
+  }
+  currentPath.value = path
+})
+
 const fileStats = computed(() => {
   if (isDiffMode.value || !props.sourceA.files.length)
     return null
@@ -159,16 +174,16 @@ const diffStats = computed(() => {
 
 function enterFolder(name: string) {
   currentPath.value = [...currentPath.value, name]
-  selectedFile.value = null
+  selectedFilePath.value = null
 }
 
 function navigateTo(index: number) {
   currentPath.value = currentPath.value.slice(0, index)
-  selectedFile.value = null
+  selectedFilePath.value = null
 }
 
 function selectFile(file: BrowserFileItem) {
-  selectedFile.value = selectedFile.value?.remoteName === file.remoteName ? null : file
+  selectedFilePath.value = selectedFilePath.value === file.remoteName ? null : file.remoteName
 }
 
 function getFilename(path: string) {
@@ -416,6 +431,7 @@ const diffFileInfoPanels = computed<FileInfoPanelItem[]>(() => {
               ? 'border-blue-400 bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400'
               : 'border-gray-200 bg-white text-gray-500 hover:border-gray-300 hover:text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400 dark:hover:text-gray-200'"
             :disabled="option.loading"
+            :aria-pressed="option.active"
             @click="emit('toggleAudio', option.lang)"
           >
             <LucideLoader2 v-if="option.loading" class="h-3 w-3 animate-spin" />
@@ -658,7 +674,7 @@ const diffFileInfoPanels = computed<FileInfoPanelItem[]>(() => {
         </div>
         <button
           class="rounded p-0.5 text-gray-400 hover:text-gray-600 focus:outline-none dark:hover:text-gray-200"
-          @click="selectedFile = null"
+          @click="selectedFilePath = null"
         >
           <LucideX class="h-4 w-4" />
         </button>
