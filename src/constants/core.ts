@@ -29,6 +29,13 @@ export const GameList: GameConfig[] = [
     pages: ['home', 'files', 'version-compare'],
     domains: ['autopatchcn.bh3.com'],
   },
+  {
+    id: 'hyg',
+    name: '星布谷地',
+    pages: ['home', 'files', 'version-compare'],
+    domains: ['autopatchcn.hygxbgd.com'],
+    audioLangs: ['zh-cn', 'en-us', 'ja-jp', 'ko-kr'],
+  },
 ]
 
 export const PageList: AppPage[] = [

@@ -13,6 +13,7 @@ const RESOURCE_ORIGINS = [
   'https://autopatchcn.bhsr.com',
   'https://autopatchcn.juequling.com',
   'https://autopatchcn.bh3.com',
+  'https://autopatchcn.hygxbgd.com',
 ]
 
 const resourceProxy = Object.fromEntries(RESOURCE_ORIGINS.map((origin) => {

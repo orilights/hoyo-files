@@ -3,6 +3,7 @@ const DEV_PROXY_HOSTS = new Set([
   'autopatchcn.bhsr.com',
   'autopatchcn.juequling.com',
   'autopatchcn.bh3.com',
+  'autopatchcn.hygxbgd.com',
 ])
 
 /** 开发环境将游戏 CDN 请求改写到 Vite 同源代理，生产环境保持原始 URL。 */

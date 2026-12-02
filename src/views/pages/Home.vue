@@ -140,7 +140,7 @@ function navigateTo(pageId: string) {
         >
           <LucidePackageX class="mt-0.5 h-4.5 w-4.5 shrink-0 text-amber-500 dark:text-amber-400" />
           <p class="text-sm text-amber-700 dark:text-amber-300">
-            从 <span class="font-semibold">{{ firstNoPackageVersion }}</span> 版本起停止使用压缩包分发游戏资源
+            从 <span class="font-semibold">{{ firstNoPackageVersion }}</span> 版本起无完整游戏压缩包
           </p>
         </div>
       </div>
