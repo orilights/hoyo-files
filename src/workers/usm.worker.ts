@@ -1,5 +1,12 @@
 /// <reference lib="webworker" />
 
+import type { DecodeMkvRequest } from '@/types'
+import { decodeAdx, wavPcm } from '@/utils/usmAudio'
+import { decryptUsm } from '@/utils/usmCrypto'
+import { demuxUsm } from '@/utils/usmDemux'
+import { muxMkv } from '@/utils/usmMkv'
+import { prepareVideo } from '@/utils/usmVideo'
+
 /**
  * USM WASM 解码器 worker。
  * 解码（push/finish/decode_usm_to_mkv）是 CPU 密集的同步 WASM 调用，移入 worker 避免阻塞主线程。
@@ -43,15 +50,6 @@ interface ResetRequest {
   baseOffset: number
 }
 
-interface DecodeMkvRequest {
-  type: 'decodeMkv'
-  id: number
-  data: ArrayBuffer
-  keyHex: string
-  chIndex?: number | null
-  audioCodec: 'wav' | 'flac'
-}
-
 type WorkerRequest = CreateDecoderRequest | PushRequest | FinishRequest | FreeRequest | ResetRequest | DecodeMkvRequest
 
 interface PcmPlaneChunk {
@@ -89,15 +87,8 @@ interface FinishResponse {
   result: PushResult
 }
 
-interface DecodeMkvResponse {
-  type: 'mkv'
-  id: number
-  data: ArrayBuffer
-}
-
 interface ErrorResponse {
   type: 'error'
-  id?: number
   sessionId?: number
   message: string
 }
@@ -127,7 +118,7 @@ async function getFlac() {
   return flacReady
 }
 
-function concatBytes(parts: Uint8Array[]): Uint8Array {
+function concatBytes(parts: Uint8Array[]) {
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0))
   let offset = 0
   for (const part of parts) {
@@ -135,6 +126,49 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
     offset += part.byteLength
   }
   return out
+}
+
+async function convertStarRail(data: Uint8Array<ArrayBuffer>, { key, chIndex, audioCodec, preview }: DecodeMkvRequest) {
+  const tracks = demuxUsm(data)
+  if (preview && tracks.format === 'mpegvideo')
+    throw new Error('MPEG-1 暂不支持在线播放，请导出 MKV 后使用本地播放器打开')
+
+  const multilingual = tracks.audio.length === 4
+  if (multilingual && chIndex !== undefined)
+    tracks.audio = [tracks.audio[chIndex]]
+  const audioKey = await decryptUsm(tracks, key)
+  const video = prepareVideo(tracks)
+  const audio = []
+  for (const [i, packets] of tracks.audio.entries()) {
+    const bytes = concatBytes(packets)
+    let pcm
+    if ((bytes[0] & 0x7F) === 0x48) { // HCA 标签的高位可能置 1
+      if (!audioKey || audioKey === '0000000000000000')
+        throw new Error('缺少 HCA 音频密钥')
+      await initWasm()
+      const { decode_hca } = await import('@/assets/usm/usm_decoder.js')
+      pcm = wavPcm(decode_hca([bytes], audioKey))
+    }
+    else {
+      pcm = decodeAdx(bytes)
+    }
+    const channel = multilingual ? chIndex ?? i : -1
+    const sampleCount = pcm.pcm_i16_bytes.length / (2 * pcm.channel_count)
+    if (audioCodec === 'flac') {
+      const track = await encodeFlacTrack({ ...pcm, channel })
+      audio.push({ ...track, sampleCount })
+    }
+    else {
+      const { sample_rate, channel_count, pcm_i16_bytes } = pcm
+      const frames = []
+      const size = 4096 * 2 * channel_count
+      for (let pos = 0; pos < pcm_i16_bytes.length; pos += size)
+        frames.push(pcm_i16_bytes.subarray(pos, pos + size))
+      audio.push({ channel, sample_rate, channel_count, sampleCount, samples_per_frame: 4096, frames })
+    }
+  }
+  const { width, height, fps } = tracks
+  return muxMkv({ ...video, width, height, fps }, audio)
 }
 
 async function encodeFlacTrack(track: any) {
@@ -269,6 +303,32 @@ globalThis.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data
 
   try {
+    if (msg.type === 'decodeMkv') {
+      const data = concatBytes(msg.parts)
+      msg.parts.length = 0
+      if (msg.gameId === 'hkrpg') {
+        globalThis.postMessage(await convertStarRail(data, msg))
+        return
+      }
+      if (typeof msg.key !== 'string')
+        throw new Error('原神 USM 密钥格式错误')
+      await initWasm()
+      const wasm = await import('@/assets/usm/usm_decoder.js')
+      let mkv: Uint8Array
+      if (msg.audioCodec === 'flac') {
+        const prepared = wasm.prepare_usm_mkv(data, msg.key, msg.chIndex)
+        const tracks = []
+        for (const track of prepared.audio_tracks)
+          tracks.push(await encodeFlacTrack(track))
+        mkv = wasm.mux_ivf_flac_to_mkv(prepared.ivf, tracks)
+      }
+      else {
+        mkv = wasm.decode_usm_to_mkv(data, msg.key, msg.chIndex)
+      }
+      globalThis.postMessage(new Blob([mkv as BlobPart], { type: 'video/x-matroska' }))
+      return
+    }
+
     await initWasm()
 
     if (msg.type === 'createDecoder') {
@@ -345,24 +405,6 @@ globalThis.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         sessions.delete(msg.sessionId)
       }
       sessionReady.delete(msg.sessionId)
-      return
-    }
-
-    if (msg.type === 'decodeMkv') {
-      const wasm = await import('@/assets/usm/usm_decoder.js')
-      let mkv: Uint8Array
-      if (msg.audioCodec === 'flac') {
-        const prepared = wasm.prepare_usm_mkv(new Uint8Array(msg.data), msg.keyHex, msg.chIndex ?? undefined) as any
-        const tracks = []
-        for (const track of prepared.audio_tracks)
-          tracks.push(await encodeFlacTrack(track))
-        mkv = wasm.mux_ivf_flac_to_mkv(prepared.ivf, tracks) as Uint8Array
-      }
-      else {
-        mkv = wasm.decode_usm_to_mkv(new Uint8Array(msg.data), msg.keyHex, msg.chIndex ?? undefined) as Uint8Array
-      }
-      const response: DecodeMkvResponse = { type: 'mkv', id: msg.id, data: mkv.buffer as ArrayBuffer }
-      globalThis.postMessage(response, [mkv.buffer as ArrayBuffer])
     }
   }
   catch (error) {
@@ -372,8 +414,6 @@ globalThis.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
     if ('sessionId' in msg)
       response.sessionId = msg.sessionId
-    if ('id' in msg)
-      response.id = msg.id
     globalThis.postMessage(response)
   }
 }

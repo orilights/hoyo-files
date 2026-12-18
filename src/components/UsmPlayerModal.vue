@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { UsmSourceKind, ZipSource } from '@/types'
 import type { UsmPushResult, UsmStreamDecoderProxy } from '@/utils/usm'
+import type { UsmStreamSource } from '@/utils/usmRange'
 import type { UsmKeyframe, UsmScanStart } from '@/utils/usmScan'
-import { AUDIO_LANG_LABELS, GameList } from '@/constants/core'
+import { AUDIO_LANG_LABELS, USM_AUDIO_LANGS } from '@/constants/core'
 import { useSettings } from '@/store/settings'
 import { getUsmStreamDecoder } from '@/utils/usm'
 import { streamUsmFrom } from '@/utils/usmRange'
@@ -11,13 +11,7 @@ import { parseIvfFps, planScanStart, scanUsmKeyframes } from '@/utils/usmScan'
 interface Props {
   filename: string
   keyHex: string
-  sourceKind: UsmSourceKind
-  directDownloadUrl: string | null
-  bestChunkVersion: string | null
-  zipSource: ZipSource | null
-  zipVersion: string | null
-  gameId: string
-  filePath: string
+  source: UsmStreamSource
 }
 
 const props = defineProps<Props>()
@@ -48,8 +42,7 @@ const audioVolume = computed({
 })
 
 function getChannelLabel(ch: number): string {
-  const langs = GameList.find(g => g.id === props.gameId)?.audioLangs ?? []
-  return AUDIO_LANG_LABELS[langs[ch] ?? ''] ?? `通道 ${ch}`
+  return AUDIO_LANG_LABELS[USM_AUDIO_LANGS[ch]] ?? `通道 ${ch}`
 }
 watch(audioVolume, (val) => {
   if (gainNode)
@@ -60,8 +53,7 @@ let hasAutoSwitched = false
 watch(audioChannelList, (channels) => {
   if (hasAutoSwitched || channels.length === 0)
     return
-  const langs = GameList.find(g => g.id === props.gameId)?.audioLangs ?? []
-  const prefIdx = langs.indexOf(settings.usmDefaultAudioLang)
+  const prefIdx = USM_AUDIO_LANGS.indexOf(settings.usmDefaultAudioLang)
   if (prefIdx >= 0 && channels.includes(prefIdx)) {
     switchChannel(prefIdx)
     hasAutoSwitched = true
@@ -459,18 +451,6 @@ function onAudioChannelChange(event: Event) {
   switchChannel(Number((event.target as HTMLSelectElement).value))
 }
 
-function buildSource() {
-  return {
-    kind: props.sourceKind,
-    directDownloadUrl: props.directDownloadUrl,
-    chunkVersion: props.bestChunkVersion,
-    zipSource: props.zipSource,
-    zipVersion: props.zipVersion,
-    gameId: props.gameId,
-    filePath: props.filePath,
-  }
-}
-
 async function handlePushResult(r: UsmPushResult) {
   if (r.init_segment) {
     initSegCount++
@@ -551,7 +531,7 @@ async function runStream(offset: number) {
   log(`[流] 从偏移 ${offset} 开始拉取（token ${token}）`)
 
   try {
-    await streamUsmFrom(buildSource(), offset, async (data) => {
+    await streamUsmFrom(props.source, offset, async (data) => {
       if (token !== streamToken)
         return
       // push() 会 transfer data.buffer，await 返回后 data 已 detach、byteLength 变为 0。
@@ -838,7 +818,7 @@ async function performSeek(targetMs: number) {
         // 直接落到目标附近，避免顺序扫过中间整段。
         if (clamped - anchor.ptsMs > ESTIMATE_THRESHOLD_MS) {
           const planned = await planScanStart(
-            buildSource(),
+            props.source,
             clamped,
             durationMs.value,
             fpsNum,
@@ -854,7 +834,7 @@ async function performSeek(targetMs: number) {
       }
 
       log(`[扫描] 开始（目标 ${formatTime(clamped)}，已索引最大 ${formatTime(maxKeyframePtsMs)}）`)
-      const newKfs = await scanUsmKeyframes(buildSource(), clamped, scanController.signal, (info) => {
+      const newKfs = await scanUsmKeyframes(props.source, clamped, scanController.signal, (info) => {
         scanProgressText.value = `已扫描 ${formatBytes(info.bytes)} · 已定位 ${info.keyframeCount} 个关键帧`
       }, start)
       mergeKeyframes(newKfs)
@@ -1028,7 +1008,7 @@ async function startStreaming() {
   if (!videoRef.value)
     return
 
-  log(`开始播放（源 ${props.sourceKind}）`)
+  log(`开始播放（源 ${props.source.kind}）`)
 
   if (!MediaSource.isTypeSupported(mimeType)) {
     phase.value = 'error'
@@ -1174,12 +1154,12 @@ function collectDebugInfo(): string {
 
   L.push('--- 基本信息 ---')
   kv('文件名', props.filename)
-  kv('游戏', props.gameId)
-  kv('文件路径', props.filePath)
-  kv('源类型', props.sourceKind)
-  kv('Chunk 版本', props.bestChunkVersion ?? '-')
-  kv('Zip 版本', props.zipVersion ?? '-')
-  kv('直链', props.directDownloadUrl ?? '-')
+  kv('游戏', props.source.gameId)
+  kv('文件路径', props.source.filePath)
+  kv('源类型', props.source.kind)
+  kv('Chunk 版本', props.source.chunkVersion ?? '-')
+  kv('Zip 版本', props.source.zipVersion ?? '-')
+  kv('直链', props.source.directDownloadUrl ?? '-')
   kv('密钥', props.keyHex)
   L.push('')
 

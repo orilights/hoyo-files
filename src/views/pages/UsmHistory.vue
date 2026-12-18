@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { GameFileRecord, UsmSourceKind, UsmSourceOption, VersionEntry, ZipSource } from '@/types'
+import type { GameFileRecord, UsmKey, UsmSourceOption, VersionEntry, ZipSource } from '@/types'
+import type { UsmStreamSource } from '@/utils/usmRange'
 import { useGameVersions } from '@/api/files'
 import { useUsmDescriptions, useUsmHistory } from '@/api/usm'
-import { API_BASE, GameList } from '@/constants/core'
+import keyData from '@/assets/usm/hkrpg_keys.json'
+import versionKeyData from '@/assets/usm/hkrpg_keys_versions.json'
+import { API_BASE } from '@/constants/core'
 import { useDownload } from '@/store/download'
-import { useSettings } from '@/store/settings'
 import { formatBytes, highlightText } from '@/utils/file'
 import { compareSemver, sortVersions } from '@/utils/semver'
 import { getGameZipSource } from '@/utils/zip'
@@ -12,16 +14,15 @@ import { getGameZipSource } from '@/utils/zip'
 const route = useRoute()
 const gameId = computed(() => route.params.gameId as string)
 
-const usmDecodeEnabled = computed(() => {
-  const game = GameList.find(g => g.id === gameId.value)
-  return game?.features?.includes('usm-decode') ?? false
-})
+const isHkrpg = computed(() => gameId.value === 'hkrpg')
 
+const hkrpgKeys: Record<string, UsmKey> = keyData
+const hkrpgVersions: Record<string, Record<string, string>> = versionKeyData
 const usmKeyMap = ref<Record<string, string> | null>(null)
 
 watch(gameId, async () => {
   usmKeyMap.value = null
-  if (!usmDecodeEnabled.value)
+  if (gameId.value !== 'hk4e')
     return
   try {
     const res = await fetch(`${API_BASE}/usm/${gameId.value}_keys.json`)
@@ -31,8 +32,19 @@ watch(gameId, async () => {
   catch {}
 }, { immediate: true })
 
-function findUsmKey(base: string): string | null {
-  return usmKeyMap.value?.[base] ?? null
+function findUsmKey(filename: string, version: string): UsmKey | undefined {
+  const base = filename.replace(/\.usm$/i, '')
+  if (isHkrpg.value) {
+    const archive = hkrpgVersions[base]
+    const key = hkrpgKeys[base]
+    // 4.5.0 起部分视频改用 AES。同名旧版仍需独立的 CRI 密钥。
+    if (typeof key === 'object' && compareSemver(version, '4.5.0') >= 0)
+      return key
+    if (archive)
+      return archive[version]
+    return typeof key === 'string' ? key : undefined
+  }
+  return usmKeyMap.value?.[base]
 }
 
 interface ProcessedFile {
@@ -360,7 +372,6 @@ function selectFile(file: ProcessedFile) {
 }
 
 const download = useDownload()
-const settings = useSettings()
 
 const chunkLoadingVersion = ref<string | null>(null)
 
@@ -370,46 +381,30 @@ const playableSet = computed<Set<string>>(() => {
   const allGameVersions = sortedVersionList.value
 
   for (const file of allFiles.value) {
-    const base = file.filename.replace(/\.usm$/i, '')
-    if (findUsmKey(base) === null)
-      continue
-
     const availableVersions = file.versions
       .filter(v => v.state === 'AVAILABLE')
       .map(v => v.version)
       .sort(compareSemver)
 
     const hasResource = file.versions.some((entry) => {
-      if (entry.state !== 'AVAILABLE')
+      if (entry.state !== 'AVAILABLE' || !findUsmKey(file.filename, entry.version))
         return false
       const candidates = getEntryCandidates(file.versions, entry.version, availableVersions, allGameVersions)
       return candidates.some(gv => vData[gv]?.decompressed_path || vData[gv]?.chunk || getGameZipSource(vData[gv]))
     })
 
     if (hasResource)
-      set.add(base)
+      set.add(file.filename)
   }
   return set
 })
 
 function isFilePlayable(file: ProcessedFile): boolean {
-  const base = file.filename.replace(/\.usm$/i, '')
-  return playableSet.value.has(base)
+  return playableSet.value.has(file.filename)
 }
 
-interface PlayerState {
-  filename: string
-  keyHex: string
-  sourceKind: UsmSourceKind
-  directDownloadUrl: string | null
-  bestChunkVersion: string | null
-  zipSource: ZipSource | null
-  zipVersion: string | null
-  gameId: string
-  filePath: string
-}
-
-const playerState = ref<PlayerState | null>(null)
+const playerState = shallowRef<{ filename: string, keyHex: string, source: UsmStreamSource } | null>(null)
+const previewState = shallowRef<{ filename: string, usmKey: UsmKey, source: UsmStreamSource } | null>(null)
 
 interface SourcePickerState {
   mode: 'play' | 'export'
@@ -513,73 +508,31 @@ function onZipDownload(zipSource: ZipSource, zipVersion: string | null, entryVer
   download.openList()
 }
 
-function getEntryKeyHex(filename: string): string | null {
-  const base = filename.replace(/\.usm$/i, '')
-  return findUsmKey(base)
-}
-
-function onPlay(entry: SelectedFileVersionEntry) {
-  if (!selectedFile.value)
-    return
-  const keyHex = getEntryKeyHex(selectedFile.value.filename)
-  if (!keyHex)
-    return
-  sourcePickerState.value = { mode: 'play', entry }
-}
-
-function onExportMkv(entry: SelectedFileVersionEntry) {
-  if (!selectedFile.value)
-    return
-  const keyHex = getEntryKeyHex(selectedFile.value.filename)
-  if (!keyHex)
-    return
-  sourcePickerState.value = { mode: 'export', entry }
-}
-
 function onSourcePick(option: UsmSourceOption) {
   if (!selectedFile.value || !sourcePickerState.value)
     return
-  const keyHex = getEntryKeyHex(selectedFile.value.filename)
-  if (!keyHex)
+  const { filename, path } = selectedFile.value
+  const { mode, entry } = sourcePickerState.value
+  const key = findUsmKey(filename, entry.version)
+  if (!key)
     return
 
-  if (sourcePickerState.value.mode === 'play') {
-    playerState.value = {
-      filename: selectedFile.value.filename,
-      keyHex,
-      sourceKind: option.kind,
-      directDownloadUrl: option.directDownloadUrl,
-      bestChunkVersion: option.chunkVersion,
-      zipSource: option.zipSource,
-      zipVersion: option.zipVersion,
-      gameId: gameId.value,
-      filePath: selectedFile.value.path,
-    }
-  }
-  else {
-    const prefLang = settings.mkvExportLang
-    const gameAudioLangs = GameList.find(g => g.id === gameId.value)?.audioLangs ?? []
-    const prefIdx = prefLang === 'all' ? -1 : gameAudioLangs.indexOf(prefLang)
-    const chIndex = prefIdx >= 0 ? prefIdx : undefined
-    download.addUsmMkvExportTask({
-      filename: selectedFile.value.filename,
-      filePath: selectedFile.value.path,
-      keyHex,
-      sourceKind: option.kind,
-      directDownloadUrl: option.directDownloadUrl,
-      bestChunkVersion: option.chunkVersion,
-      zipSource: option.zipSource,
-      gameId: gameId.value,
-      version: option.zipVersion ?? '',
-      chIndex,
-    })
+  const source = { ...option, gameId: gameId.value, filePath: path }
+  if (mode === 'export') {
+    download.addUsmMkvExportTask({ filename, source, key, size: entry.size })
     download.openList()
+  }
+  else if (isHkrpg.value) {
+    previewState.value = { filename, source, usmKey: key }
+  }
+  else if (typeof key === 'string') {
+    playerState.value = { filename, source, keyHex: key }
   }
 }
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden">
+  <div v-bind="$attrs" class="flex h-full flex-col overflow-hidden">
     <div
       v-if="versionsQuery.isPending.value || historyQuery.isPending.value"
       class="flex h-full items-center justify-center text-gray-400 dark:text-gray-500"
@@ -733,7 +686,7 @@ function onSourcePick(option: UsmSourceOption) {
                   <span
                     v-if="isFilePlayable(file)"
                     class="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium leading-none bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400"
-                  >可播放</span>
+                  >{{ isHkrpg ? '可导出' : '可播放' }}</span>
                 </div>
                 <p
                   v-if="getUsmDescription(file.filename)"
@@ -860,22 +813,23 @@ function onSourcePick(option: UsmSourceOption) {
                         无可用资源
                       </span>
                       <template v-else>
-                        <template v-if="getEntryKeyHex(selectedFile!.filename)">
+                        <template v-if="findUsmKey(selectedFile!.filename, entry.version)">
                           <button
                             class="inline-flex items-center gap-1 rounded-md bg-green-50 px-2 py-1 text-xs font-medium text-green-600 hover:bg-green-100 dark:bg-green-900/20 dark:text-green-400 dark:hover:bg-green-900/40"
-                            @click="onPlay(entry)"
+                            @click="sourcePickerState = { mode: 'play', entry }"
                           >
                             <LucidePlay class="h-3 w-3" />
-                            在线播放
+                            {{ isHkrpg ? '下载后播放' : '在线播放' }}
                           </button>
                           <button
                             class="inline-flex items-center gap-1 rounded-md bg-orange-50 px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-100 dark:bg-orange-900/20 dark:text-orange-400 dark:hover:bg-orange-900/40"
-                            @click="onExportMkv(entry)"
+                            @click="sourcePickerState = { mode: 'export', entry }"
                           >
                             <LucideDownload class="h-3 w-3" />
                             导出 MKV
                           </button>
                         </template>
+                        <span v-else-if="isHkrpg" class="text-xs text-gray-500">此版本暂无密钥</span>
                       </template>
                       <button
                         v-if="entry.directDownloadUrl"
@@ -915,19 +869,9 @@ function onSourcePick(option: UsmSourceOption) {
     </template>
   </div>
 
-  <UsmPlayerModal
-    v-if="playerState"
-    :filename="playerState.filename"
-    :key-hex="playerState.keyHex"
-    :source-kind="playerState.sourceKind"
-    :direct-download-url="playerState.directDownloadUrl"
-    :best-chunk-version="playerState.bestChunkVersion"
-    :zip-source="playerState.zipSource"
-    :zip-version="playerState.zipVersion"
-    :game-id="playerState.gameId"
-    :file-path="playerState.filePath"
-    @close="playerState = null"
-  />
+  <UsmPreviewModal v-if="previewState" v-bind="previewState" @close="previewState = null" />
+
+  <UsmPlayerModal v-if="playerState" v-bind="playerState" @close="playerState = null" />
 
   <UsmSourcePickerModal
     v-if="sourcePickerState"

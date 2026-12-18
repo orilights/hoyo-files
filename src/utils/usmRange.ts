@@ -49,6 +49,18 @@ export async function streamUsmFrom(
   throw new Error('无可用资源')
 }
 
+export async function readUsmParts(source: UsmStreamSource, signal: AbortSignal, onProgress: (received: number) => void) {
+  const parts: Uint8Array[] = []
+  let received = 0
+  await streamUsmFrom(source, 0, async (chunk) => {
+    parts.push(chunk)
+    received += chunk.byteLength
+    onProgress(received)
+  }, signal)
+  signal.throwIfAborted()
+  return parts
+}
+
 /**
  * 获取 USM 文件总字节数（用于「总时长 → 字节偏移」线性估算）。
  *
@@ -61,7 +73,7 @@ export async function getUsmFileSize(source: UsmStreamSource, signal?: AbortSign
     return getDirectFileSize(source.directDownloadUrl, signal)
   if (source.kind === 'chunk' && source.chunkVersion) {
     try {
-      const { chunks } = await resolveChunkFile(source)
+      const { chunks } = await resolveChunkFile(source, signal)
       const last = chunks[chunks.length - 1]
       return last ? last.offset + last.uncompressedSize : null
     }
@@ -125,13 +137,13 @@ async function streamDirectFrom(
 /** chunk：定位 offset 所在 chunk，从该 chunk 解压后切片，顺序衔接后续 chunk */
 const chunkFileCache = new Map<string, { chunks: ParsedChunk[], chunkUrlPrefix: string }>()
 
-async function resolveChunkFile(source: UsmStreamSource): Promise<{ chunks: ParsedChunk[], chunkUrlPrefix: string }> {
+async function resolveChunkFile(source: UsmStreamSource, signal?: AbortSignal): Promise<{ chunks: ParsedChunk[], chunkUrlPrefix: string }> {
   const key = `${source.gameId}_${source.chunkVersion}_${source.filePath}`
   const hit = chunkFileCache.get(key)
   if (hit)
     return hit
 
-  const res = await fetch(`${API_BASE}/chunk/${source.gameId}_${source.chunkVersion}.json`)
+  const res = await fetch(`${API_BASE}/chunk/${source.gameId}_${source.chunkVersion}.json`, { signal })
   if (!res.ok)
     throw new Error(`Chunk 列表获取失败：HTTP ${res.status}`)
   const json = await res.json()
@@ -145,9 +157,10 @@ async function resolveChunkFile(source: UsmStreamSource): Promise<{ chunks: Pars
     const url = `${m.manifest_download.url_prefix}/${m.manifest.id}`
     let parsed
     try {
-      parsed = await fetchAndParseManifest(url, cacheKey, Number(m.manifest.uncompressed_size))
+      parsed = await fetchAndParseManifest(url, cacheKey, Number(m.manifest.uncompressed_size), signal)
     }
     catch (e) {
+      signal?.throwIfAborted()
       if (e instanceof TypeError)
         throw e
       continue
@@ -177,7 +190,7 @@ async function streamChunkFrom(
   onData: (data: Uint8Array) => Promise<void>,
   signal: AbortSignal,
 ): Promise<void> {
-  const { chunks, chunkUrlPrefix } = await resolveChunkFile(source)
+  const { chunks, chunkUrlPrefix } = await resolveChunkFile(source, signal)
 
   // 定位包含 offset 的 chunk（chunks 已按 offset 升序）
   let startIndex = chunks.length - 1

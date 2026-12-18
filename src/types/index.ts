@@ -4,7 +4,7 @@ export interface GameConfig {
   pages: string[]
   domains: string[]
   audioLangs?: string[]
-  features?: ('usm-decode')[]
+  features?: ('usm-decode' | 'usm-descriptions')[]
 }
 
 export interface AppPage {
@@ -170,6 +170,21 @@ export interface FileBrowserSource {
   decompressedPath: string | null
   hasChunk: boolean
   audioOptions?: FileBrowserAudioOption[]
+}
+
+export type UsmKey = string | { aes: string, audio?: string }
+
+export interface UsmMkvOptions {
+  gameId: string
+  key: UsmKey
+  chIndex?: number
+  audioCodec: 'wav' | 'flac'
+  preview?: boolean
+}
+
+export interface DecodeMkvRequest extends UsmMkvOptions {
+  type: 'decodeMkv'
+  parts: Uint8Array[]
 }
 
 /** USM 数据源类型：直链 / Chunk / ZIP */

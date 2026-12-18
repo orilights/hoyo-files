@@ -1,3 +1,5 @@
+import type { DecodeMkvRequest, UsmMkvOptions } from '@/types'
+
 /**
  * USM WASM 解码器的 Web Worker 封装。
  * 解码（push/finish/decode_usm_to_mkv）是 CPU 密集的同步 WASM 调用，
@@ -59,13 +61,8 @@ export interface DecodeUsmResult {
 
 let worker: Worker | null = null
 let nextSessionId = 1
-let nextRequestId = 1
 
 const sessionProxies = new Map<number, UsmStreamDecoderProxyInternal>()
-const pending = new Map<number, {
-  resolve: (data: any) => void
-  reject: (error: Error) => void
-}>()
 
 function getWorker(): Worker {
   if (!worker) {
@@ -100,23 +97,8 @@ function getWorker(): Worker {
         }
         return
       }
-      if (msg.type === 'mkv') {
-        const entry = pending.get(msg.id)
-        if (entry) {
-          pending.delete(msg.id)
-          entry.resolve(new Uint8Array(msg.data))
-        }
-        return
-      }
       if (msg.type === 'error') {
         const error = new Error(msg.message ?? 'USM 解码失败')
-        if (msg.id !== undefined) {
-          const entry = pending.get(msg.id)
-          if (entry) {
-            pending.delete(msg.id)
-            entry.reject(error)
-          }
-        }
         if (msg.sessionId !== undefined) {
           const proxy = sessionProxies.get(msg.sessionId)
           if (proxy) {
@@ -128,9 +110,6 @@ function getWorker(): Worker {
     }
     worker.onerror = (event) => {
       const error = new Error(event.message || 'USM worker 错误')
-      for (const [, entry] of pending)
-        entry.reject(error)
-      pending.clear()
       for (const [, proxy] of sessionProxies) {
         proxy._rejectPush?.(error)
         proxy._rejectFinish?.(error)
@@ -239,14 +218,26 @@ export async function decodeUsm(data: Uint8Array, keyHex: string): Promise<Decod
 }
 
 /** 整段解码为 MKV（导出用），在 worker 中执行 */
-export async function decodeUsmToMkv(data: Uint8Array, keyHex: string, chIndex: number | null | undefined, audioCodec: 'wav' | 'flac'): Promise<Uint8Array> {
-  const w = getWorker()
-  const id = nextRequestId++
-  const transferable = toTransferable(data)
-
-  return new Promise<Uint8Array>((resolve, reject) => {
-    pending.set(id, { resolve, reject })
-    w.postMessage({ type: 'decodeMkv', id, data: transferable, keyHex, chIndex, audioCodec }, [transferable])
+export async function decodeUsmToMkv(parts: Uint8Array[], signal: AbortSignal, options: UsmMkvOptions) {
+  signal.throwIfAborted()
+  // 单独创建实例，取消时可立即终止同步解码，不影响原神播放和 MKV 导出。
+  const worker = new Worker(new URL('../workers/usm.worker.ts', import.meta.url), { type: 'module' })
+  let cancel: () => void
+  return new Promise<Blob>((resolve, reject) => {
+    cancel = () => reject(signal.reason)
+    signal.addEventListener('abort', cancel)
+    worker.onmessage = ({ data }: MessageEvent<Blob | { message: string }>) => {
+      if (data instanceof Blob)
+        resolve(data)
+      else
+        reject(new Error(data.message))
+    }
+    worker.onerror = event => reject(new Error(event.message || 'USM 解码失败'))
+    const request: DecodeMkvRequest = { ...options, type: 'decodeMkv', parts }
+    worker.postMessage(request, [...new Set(parts.map(part => part.buffer))])
+  }).finally(() => {
+    signal.removeEventListener('abort', cancel)
+    worker.terminate()
   })
 }
 

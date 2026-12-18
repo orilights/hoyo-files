@@ -1,20 +1,23 @@
 import type { AppPage, GameConfig } from '@/types'
 import { Monitor, Moon, Sun } from '@lucide/vue'
 
+export const USM_AUDIO_LANGS = ['zh-cn', 'en-us', 'ja-jp', 'ko-kr']
+
 export const GameList: GameConfig[] = [
   {
     id: 'hk4e',
     name: '原神',
     pages: ['home', 'files', 'version-compare', 'usm-history'],
     domains: ['autopatchcn.yuanshen.com'],
-    audioLangs: ['zh-cn', 'en-us', 'ja-jp', 'ko-kr'],
-    features: ['usm-decode'],
+    audioLangs: USM_AUDIO_LANGS,
+    features: ['usm-decode', 'usm-descriptions'],
   },
   {
     id: 'hkrpg',
     name: '崩坏：星穹铁道',
     pages: ['home', 'files', 'version-compare', 'usm-history'],
     domains: ['autopatchcn.bhsr.com'],
+    features: ['usm-decode'],
   },
   {
     id: 'nap',

@@ -27,6 +27,7 @@ const resourceProxy = Object.fromEntries(RESOURCE_ORIGINS.map((origin) => {
 }))
 
 export default defineConfig({
+  optimizeDeps: { include: ['zstddec', 'libflacjs/dist/libflac.js'] },
   server: {
     proxy: {
       ...resourceProxy,

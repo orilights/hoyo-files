@@ -120,7 +120,7 @@ function navigateTo(pageId: string) {
         >
           <LucideFilePlay class="mt-0.5 h-4.5 w-4.5 shrink-0 text-green-500 dark:text-green-400" />
           <p class="text-sm text-green-700 dark:text-green-300">
-            支持在线播放 USM 视频
+            支持在线播放 USM 视频并导出 MKV
           </p>
         </div>
 

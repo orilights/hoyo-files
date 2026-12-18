@@ -1,10 +1,11 @@
 import type { FileRecord } from '@/types'
 import { useQuery } from '@tanstack/vue-query'
-import { API_BASE } from '@/constants/core'
+import { API_BASE, GameList } from '@/constants/core'
 
 export function useUsmDescriptions(gameId: ComputedRef<string>) {
   return useQuery({
     queryKey: computed(() => ['usm-descriptions', gameId.value]),
+    enabled: computed(() => GameList.find(game => game.id === gameId.value)?.features?.includes('usm-descriptions') ?? false),
     queryFn: async ({ signal }) => {
       const res = await fetch(`${API_BASE}/usm/${gameId.value}_desc.json`, { signal })
       if (res.status === 404)
