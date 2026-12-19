@@ -8,31 +8,8 @@ import components from 'unplugin-vue-components/vite'
 import { defineConfig } from 'vite'
 import simpleHtmlPlugin from 'vite-plugin-simple-html'
 
-const RESOURCE_ORIGINS = [
-  'https://autopatchcn.yuanshen.com',
-  'https://autopatchcn.bhsr.com',
-  'https://autopatchcn.juequling.com',
-  'https://autopatchcn.bh3.com',
-  'https://autopatchcn.hygxbgd.com',
-]
-
-const resourceProxy = Object.fromEntries(RESOURCE_ORIGINS.map((origin) => {
-  const hostname = new URL(origin).hostname
-  const prefix = `/__dev_proxy/${hostname}`
-  return [prefix, {
-    target: origin,
-    changeOrigin: true,
-    rewrite: (requestPath: string) => requestPath.slice(prefix.length),
-  }]
-}))
-
 export default defineConfig({
-  optimizeDeps: { include: ['zstddec', 'libflacjs/dist/libflac.js'] },
-  server: {
-    proxy: {
-      ...resourceProxy,
-    },
-  },
+  optimizeDeps: { include: ['zstddec'] },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
@@ -40,6 +17,24 @@ export default defineConfig({
   },
   base: '/',
   plugins: [
+    {
+      name: 'game-resources',
+      apply: 'serve',
+      async configureServer(server) {
+        const { resourceHosts } = await server.ssrLoadModule('@/constants/games') as { resourceHosts: Set<string> }
+
+        const proxies = Object.fromEntries([...resourceHosts].map((hostname) => {
+          const prefix = `/__dev_proxy/${hostname}`
+          return [prefix, {
+            target: `https://${hostname}`,
+            changeOrigin: true,
+            rewrite: (requestPath: string) => requestPath.slice(prefix.length),
+          }]
+        }))
+
+        server.config.server.proxy = { ...server.config.server.proxy, ...proxies }
+      },
+    },
     vue(),
     tailwindcss(),
     autoImport({

@@ -43,7 +43,7 @@ const latestHasNoPackage = computed(() => {
   return !hasFull && !hasSegments
 })
 
-const supportUsmDecode = computed(() => currentGame.value?.features?.includes('usm-decode') ?? false)
+const supportUsmDecode = computed(() => !!currentGame.value?.usm)
 
 const firstNoPackageVersion = computed(() => {
   if (!latestHasNoPackage.value || !versionsQuery.data.value)

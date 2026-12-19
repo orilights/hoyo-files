@@ -10,10 +10,11 @@
 
 import type { ChunkManifest, ParsedChunk, UsmSourceKind, ZipSource } from '@/types'
 import { API_BASE } from '@/constants/core'
+import { downloadChunks } from '@/utils/chunk'
+import { fetchAndParseManifest } from '@/utils/manifest'
 import { toRequestUrl } from '@/utils/request'
-import { downloadChunks } from './chunk'
-import { fetchAndParseManifest } from './manifest'
-import { getZipDirCacheKey, streamZipFile } from './zip'
+import { initWasm } from '@/utils/usmWasm'
+import { getZipDirCacheKey, streamZipFile } from '@/utils/zip'
 
 export interface UsmStreamSource {
   kind: UsmSourceKind
@@ -113,25 +114,36 @@ async function streamDirectFrom(
   offset: number,
   onData: (data: Uint8Array) => Promise<void>,
   signal: AbortSignal,
+  probe = false,
 ): Promise<void> {
   const res = await fetch(toRequestUrl(url), {
     signal,
-    headers: offset > 0 ? { Range: `bytes=${offset}-` } : {},
+    headers: probe ? { Range: 'bytes=0-16383' } : offset > 0 ? { Range: `bytes=${offset}-` } : {},
   })
   if (!res.ok)
     throw new Error(`HTTP ${res.status}`)
   if (offset > 0 && res.status !== 206)
     throw new Error('服务器未支持 Range 请求（HTTP 200，期望 206）')
 
+  let received = 0
   const reader = res.body!.getReader()
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done)
-      break
-    if (signal.aborted)
-      return
-    await onData(value)
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done)
+        break
+      if (signal.aborted)
+        return
+      received += value.byteLength
+      await onData(value)
+    }
   }
+  finally {
+    await reader.cancel().catch(() => {})
+  }
+  // A server that ignored Range already supplied the complete stream.
+  if (probe && res.status === 206 && received === 16384 && !res.headers.get('Content-Range')?.endsWith('/16384'))
+    await streamDirectFrom(url, received, onData, signal)
 }
 
 /** chunk：定位 offset 所在 chunk，从该 chunk 解压后切片，顺序衔接后续 chunk */
@@ -233,4 +245,43 @@ async function streamZipFrom(
     },
     offset,
   )
+}
+
+/** Reuse the prefix for playback, even when the first response spans several reads. */
+export async function streamProbedVideo(
+  source: UsmStreamSource,
+  signal: AbortSignal,
+  onFormat: (format: string) => Promise<void>,
+  onData: (part: Uint8Array) => Promise<void>,
+) {
+  const wasm = await initWasm()
+  const prefix = new Uint8Array(65536)
+  let length = 0
+  let detected = false
+  async function consume(part: Uint8Array) {
+    signal.throwIfAborted()
+    if (!detected) {
+      const take = Math.min(part.length, prefix.length - length)
+      prefix.set(part.subarray(0, take), length)
+      length += take
+      const format = wasm.probe_video(prefix.subarray(0, length))
+      if (format === 'unsupported' || (!format && length === prefix.length))
+        throw new Error('暂不支持该视频格式')
+      if (!format)
+        return
+      await onFormat(format)
+      detected = true
+      await onData(prefix.slice(0, length))
+      part = part.subarray(take)
+    }
+    if (part.length)
+      await onData(part)
+  }
+  if (source.kind === 'direct' && source.directDownloadUrl)
+    await streamDirectFrom(source.directDownloadUrl, 0, consume, signal, true)
+  else
+    await streamUsmFrom(source, 0, consume, signal)
+  signal.throwIfAborted()
+  if (!detected)
+    throw new Error('视频文件不完整')
 }

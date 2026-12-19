@@ -1,7 +1,7 @@
-import type { ChunkManifest, DownloadStatus, DownloadTask, GameFileRecord, ParsedFile, UsmKey, UsmMkvOptions } from '@/types'
+import type { ChunkManifest, DownloadStatus, DownloadTask, GameFileRecord, ParsedFile, UsmMkvOptions } from '@/types'
 import type { UsmStreamSource } from '@/utils/usmRange'
 import { defineStore } from 'pinia'
-import { USM_AUDIO_LANGS } from '@/constants/core'
+import { getUsmConfig, USM_AUDIO_LANGS } from '@/constants/games'
 import { useSettings } from '@/store/settings'
 import { downloadChunks } from '@/utils/chunk'
 import { fetchAndParseManifest } from '@/utils/manifest'
@@ -14,7 +14,8 @@ const MAX_CONCURRENT = 3
 interface MkvExportTask {
   filename: string
   source: UsmStreamSource
-  key: UsmKey
+  key: string
+  md5: string
   size: number | null
 }
 
@@ -100,7 +101,8 @@ export const useDownload = defineStore('download', () => {
 
   function processQueue() {
     while (downloadingCount.value < MAX_CONCURRENT) {
-      const pending = [...tasks.value].reverse().find(t => t.status === 'pending')
+      const exporting = tasks.value.some(t => t.type === 'usm-mkv-export' && (t.status === 'downloading' || t.status === 'merging'))
+      const pending = [...tasks.value].reverse().find(t => t.status === 'pending' && (!exporting || t.type !== 'usm-mkv-export'))
       if (!pending)
         break
 
@@ -353,8 +355,10 @@ export const useDownload = defineStore('download', () => {
       if (size)
         setTaskProgress(task.id, Math.round(received / size * 80))
     })
+    signal.throwIfAborted()
     setTaskStatus(task.id, 'merging')
     setTaskProgress(task.id, 85)
+    processQueue()
 
     const mkv = await decodeUsmToMkv(parts, signal, options)
     signal.throwIfAborted()
@@ -375,8 +379,11 @@ export const useDownload = defineStore('download', () => {
     }
     const { mkvAudioCodec, mkvExportLang } = useSettings()
     const chIndex = mkvExportLang === 'all' ? undefined : USM_AUDIO_LANGS.indexOf(mkvExportLang)
-    const { source, size, key } = params
-    const options = { gameId: source.gameId, key, audioCodec: mkvAudioCodec, chIndex }
+    const { source, size, key, md5 } = params
+    const config = getUsmConfig(source.gameId)
+    if (!config)
+      throw new Error('该游戏暂不支持视频导出')
+    const options = { profile: config.profile, key, md5, audioCodec: mkvAudioCodec, chIndex }
     mkvExportTaskData.set(id, { source, size, options })
     tasks.value.unshift(task)
     processQueue()

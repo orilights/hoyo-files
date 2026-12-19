@@ -5,7 +5,7 @@ import {
   useChunkInfo,
   useGameVersions,
 } from '@/api/files'
-import { AUDIO_LANG_FILES, AUDIO_LANG_LABELS, CHUNK_ONLY_THRESHOLDS, GameList } from '@/constants/core'
+import { AUDIO_LANG_FILES, AUDIO_LANG_LABELS, GameList } from '@/constants/core'
 import { useDownload } from '@/store/download'
 import { formatBytes } from '@/utils/file'
 import { compareSemver, sortVersions } from '@/utils/semver'
@@ -333,7 +333,7 @@ const gameName = computed(() => {
 })
 
 const chunkOnlyBanner = computed(() => {
-  const threshold = CHUNK_ONLY_THRESHOLDS[gameId.value]
+  const threshold = GameList.find(game => game.id === gameId.value)?.chunkOnlyFrom
   if (!threshold || !selectedVersion.value)
     return null
   if (compareSemver(selectedVersion.value, threshold) >= 0)
