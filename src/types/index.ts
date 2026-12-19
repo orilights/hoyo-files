@@ -4,7 +4,15 @@ export interface GameConfig {
   pages: string[]
   domains: string[]
   audioLangs?: string[]
-  features?: ('usm-decode')[]
+  chunkOnlyFrom?: string
+  usm?: UsmConfig
+}
+
+export interface UsmConfig {
+  keyBy: 'filename' | 'md5'
+  profile: 'ivf' | 'multi'
+  descriptions?: boolean
+  seekPrerollMs?: number
 }
 
 export interface AppPage {
@@ -172,6 +180,19 @@ export interface FileBrowserSource {
   audioOptions?: FileBrowserAudioOption[]
 }
 
+export interface UsmMkvOptions {
+  profile: UsmConfig['profile']
+  key: string
+  md5: string
+  chIndex?: number
+  audioCodec: 'wav' | 'flac'
+}
+
+export interface DecodeMkvRequest extends UsmMkvOptions {
+  type: 'decodeMkv'
+  parts: Uint8Array[]
+}
+
 /** USM 数据源类型：直链 / Chunk / ZIP */
 export type UsmSourceKind = 'direct' | 'chunk' | 'zip'
 
@@ -191,3 +212,37 @@ export interface UsmSourceOption {
   /** ZIP 版本（kind === 'zip' 时有效） */
   zipVersion: string | null
 }
+
+export interface UsmPcmPlaneChunk {
+  channel: number
+  sample_rate: number
+  channel_count: number
+  timestamp_ms: number
+  planes: Float32Array[]
+}
+
+export interface UsmPushResult {
+  init_segment: Uint8Array | null
+  clusters: Uint8Array[]
+  audio_pcm_chunks: UsmPcmPlaneChunk[]
+  mime?: string
+  fps?: number
+  count?: number
+  frames?: number
+  duration_ms: number | null
+  ivf_header: Uint8Array | null
+  keyframes: number[]
+}
+
+export interface PlayerFrame {
+  pixels: Uint8ClampedArray<ArrayBuffer>
+  width: number
+  height: number
+}
+
+export type PlayerRequest
+  = | { type: 'create', key: string, codec: string, profile: UsmConfig['profile'], md5?: string, module: WebAssembly.Module }
+    | { type: 'push', data: Uint8Array }
+    | { type: 'finish' }
+    | { type: 'frame', index: number }
+    | { type: 'seek', offset: number, time: number }

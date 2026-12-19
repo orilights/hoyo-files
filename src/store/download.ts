@@ -1,14 +1,23 @@
-import type { ChunkManifest, DownloadStatus, DownloadTask, GameFileRecord, ParsedFile, UsmSourceKind, ZipSource } from '@/types'
+import type { ChunkManifest, DownloadStatus, DownloadTask, GameFileRecord, ParsedFile, UsmMkvOptions } from '@/types'
+import type { UsmStreamSource } from '@/utils/usmRange'
 import { defineStore } from 'pinia'
-import { API_BASE } from '@/constants/core'
+import { getUsmConfig, USM_AUDIO_LANGS } from '@/constants/games'
 import { useSettings } from '@/store/settings'
 import { downloadChunks } from '@/utils/chunk'
 import { fetchAndParseManifest } from '@/utils/manifest'
-import { toRequestUrl } from '@/utils/request'
 import { decodeUsmToMkv } from '@/utils/usm'
+import { readUsmParts } from '@/utils/usmRange'
 import { extractZipFile, getZipDirCacheKey } from '@/utils/zip'
 
 const MAX_CONCURRENT = 3
+
+interface MkvExportTask {
+  filename: string
+  source: UsmStreamSource
+  key: string
+  md5: string
+  size: number | null
+}
 
 function makeId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -32,6 +41,7 @@ export const useDownload = defineStore('download', () => {
   const tasks = ref<DownloadTask[]>([])
   const isListOpen = ref(false)
   const controllers = new Map<string, AbortController>()
+  const mkvExportTaskData = new Map<string, { source: UsmStreamSource, size: number | null, options: UsmMkvOptions }>()
 
   const downloadingCount = computed(
     () => tasks.value.filter(t => t.status === 'downloading').length,
@@ -77,10 +87,11 @@ export const useDownload = defineStore('download', () => {
     if (!task)
       return
     if (task.status === 'pending') {
+      mkvExportTaskData.delete(id)
       task.status = 'cancelled'
       return
     }
-    if (task.status === 'downloading') {
+    if (task.status === 'downloading' || (task.type === 'usm-mkv-export' && task.status === 'merging')) {
       controllers.get(id)?.abort()
       controllers.delete(id)
       task.status = 'cancelled'
@@ -90,7 +101,8 @@ export const useDownload = defineStore('download', () => {
 
   function processQueue() {
     while (downloadingCount.value < MAX_CONCURRENT) {
-      const pending = [...tasks.value].reverse().find(t => t.status === 'pending')
+      const exporting = tasks.value.some(t => t.type === 'usm-mkv-export' && (t.status === 'downloading' || t.status === 'merging'))
+      const pending = [...tasks.value].reverse().find(t => t.status === 'pending' && (!exporting || t.type !== 'usm-mkv-export'))
       if (!pending)
         break
 
@@ -115,12 +127,12 @@ export const useDownload = defineStore('download', () => {
       }
     }
     catch (e) {
-      if ((e as Error).name !== 'AbortError') {
-        setTaskStatus(task.id, 'failed', (e as Error).message)
-      }
+      if (task.status !== 'cancelled')
+        setTaskStatus(task.id, 'failed', e instanceof Error ? e.message : String(e))
     }
     finally {
       controllers.delete(task.id)
+      mkvExportTaskData.delete(task.id)
       processQueue()
     }
   }
@@ -333,163 +345,29 @@ export const useDownload = defineStore('download', () => {
     processQueue()
   }
 
-  const mkvExportTaskData = new Map<string, {
-    filename: string
-    filePath: string
-    keyHex: string
-    sourceKind: UsmSourceKind
-    directDownloadUrl: string | null
-    bestChunkVersion: string | null
-    zipSource: ZipSource | null
-    gameId: string
-    version: string
-    chIndex?: number
-    manifests?: ChunkManifest[]
-  }>()
-
   async function runUsmMkvExportTask(task: DownloadTask) {
-    const data = mkvExportTaskData.get(task.id)
-    if (!data)
-      throw new Error('任务数据丢失')
-
-    const { filename, filePath, keyHex, sourceKind, directDownloadUrl, bestChunkVersion, zipSource, gameId } = data
+    const { source, size, options } = mkvExportTaskData.get(task.id)!
     const controller = new AbortController()
     controllers.set(task.id, controller)
     const { signal } = controller
 
-    if (tasks.value.find(t => t.id === task.id)?.status === 'cancelled')
-      return
-
-    let usmBytes: Uint8Array
-
-    if (sourceKind === 'direct' && directDownloadUrl) {
-      setTaskStatus(task.id, 'downloading')
-      setTaskProgress(task.id, 0)
-      const res = await fetch(toRequestUrl(directDownloadUrl), { signal })
-      if (!res.ok)
-        throw new Error(`HTTP ${res.status}`)
-      const total = Number(res.headers.get('Content-Length') ?? 0)
-      const reader = res.body!.getReader()
-      const buffers: Uint8Array[] = []
-      let received = 0
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done)
-          break
-        buffers.push(value)
-        received += value.byteLength
-        if (total > 0)
-          setTaskProgress(task.id, Math.round((received / total) * 80))
-      }
-      const totalSize = buffers.reduce((s, b) => s + b.length, 0)
-      usmBytes = new Uint8Array(totalSize)
-      let off = 0
-      for (const buf of buffers) {
-        usmBytes.set(buf, off)
-        off += buf.length
-      }
-    }
-    else if (sourceKind === 'chunk' && bestChunkVersion) {
-      setTaskStatus(task.id, 'downloading')
-      setTaskProgress(task.id, 0)
-
-      let manifests = data.manifests
-      if (!manifests) {
-        const res = await fetch(`${API_BASE}/chunk/${gameId}_${bestChunkVersion}.json`, { signal })
-        if (!res.ok)
-          throw new Error(`Chunk 列表获取失败：HTTP ${res.status}`)
-        const json = await res.json()
-        manifests = json.data?.manifests ?? []
-      }
-
-      let chunkUrlPrefix = ''
-      let foundFile: ParsedFile | null = null
-      for (const m of manifests!) {
-        if (signal.aborted)
-          return
-        const cacheKey = `${gameId}_${bestChunkVersion}_${m.manifest.id}`
-        const url = `${m.manifest_download.url_prefix}/${m.manifest.id}`
-        let parsed
-        try {
-          parsed = await fetchAndParseManifest(url, cacheKey, Number(m.manifest.uncompressed_size), signal)
-        }
-        catch (e) {
-          if ((e as Error).name === 'AbortError' || e instanceof TypeError)
-            throw e
-          continue
-        }
-        const match = parsed.files.find(f => f.path === filePath)
-        if (match) {
-          foundFile = match
-          chunkUrlPrefix = m.chunk_download.url_prefix
-          break
-        }
-      }
-      if (!foundFile)
-        throw new Error('无可用资源')
-
-      const chunks = [...foundFile.chunks].sort((a, b) => a.offset - b.offset)
-      const buffers: Uint8Array[] = []
-
-      await downloadChunks(chunks, chunkUrlPrefix, signal, (decompressed, i, total) => {
-        buffers.push(decompressed)
-        setTaskProgress(task.id, Math.round(((i + 1) / total) * 80))
-      })
-
-      if (tasks.value.find(t => t.id === task.id)?.status === 'cancelled')
-        return
-
-      setTaskStatus(task.id, 'merging')
-      const totalSize = buffers.reduce((s, b) => s + b.length, 0)
-      usmBytes = new Uint8Array(totalSize)
-      let off = 0
-      for (const buf of buffers) {
-        usmBytes.set(buf, off)
-        off += buf.length
-      }
-    }
-    else if (sourceKind === 'zip' && zipSource) {
-      setTaskStatus(task.id, 'downloading')
-      setTaskProgress(task.id, 0)
-
-      const cacheKey = getZipDirCacheKey(gameId, data.version ?? '', zipSource.parts)
-      usmBytes = await extractZipFile(zipSource.parts, filePath, cacheKey, signal, (received, total) => {
-        if (total > 0)
-          setTaskProgress(task.id, Math.round((received / total) * 80))
-      })
-    }
-    else {
-      throw new Error('无可用下载源')
-    }
-
-    if (tasks.value.find(t => t.id === task.id)?.status === 'cancelled')
-      return
-
+    const parts = await readUsmParts(source, signal, (received) => {
+      if (size)
+        setTaskProgress(task.id, Math.round(received / size * 80))
+    })
+    signal.throwIfAborted()
     setTaskStatus(task.id, 'merging')
     setTaskProgress(task.id, 85)
+    processQueue()
 
-    const settings = useSettings()
-    const mkvData = await decodeUsmToMkv(usmBytes!, keyHex, data.chIndex ?? undefined, settings.mkvAudioCodec)
-    const baseName = filename.replace(/\.usm$/i, '')
-    triggerDownload(`${baseName}.mkv`, mkvData, 'video/x-matroska')
-
+    const mkv = await decodeUsmToMkv(parts, signal, options)
+    signal.throwIfAborted()
+    triggerDownload(task.name, mkv, 'video/x-matroska')
     setTaskStatus(task.id, 'success')
     setTaskProgress(task.id, 100)
-    mkvExportTaskData.delete(task.id)
   }
 
-  function addUsmMkvExportTask(params: {
-    filename: string
-    filePath: string
-    keyHex: string
-    sourceKind: UsmSourceKind
-    directDownloadUrl: string | null
-    bestChunkVersion: string | null
-    zipSource: ZipSource | null
-    gameId: string
-    version: string
-    chIndex?: number
-  }) {
+  function addUsmMkvExportTask(params: MkvExportTask) {
     const id = makeId()
     const baseName = params.filename.replace(/\.usm$/i, '')
     const task: DownloadTask = {
@@ -499,7 +377,14 @@ export const useDownload = defineStore('download', () => {
       name: `${baseName}.mkv`,
       progress: 0,
     }
-    mkvExportTaskData.set(id, params)
+    const { mkvAudioCodec, mkvExportLang } = useSettings()
+    const chIndex = mkvExportLang === 'all' ? undefined : USM_AUDIO_LANGS.indexOf(mkvExportLang)
+    const { source, size, key, md5 } = params
+    const config = getUsmConfig(source.gameId)
+    if (!config)
+      throw new Error('该游戏暂不支持视频导出')
+    const options = { profile: config.profile, key, md5, audioCodec: mkvAudioCodec, chIndex }
+    mkvExportTaskData.set(id, { source, size, options })
     tasks.value.unshift(task)
     processQueue()
   }

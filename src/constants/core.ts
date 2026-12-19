@@ -1,42 +1,8 @@
-import type { AppPage, GameConfig } from '@/types'
+import type { AppPage } from '@/types'
 import { Monitor, Moon, Sun } from '@lucide/vue'
+import { GameList } from '@/constants/games'
 
-export const GameList: GameConfig[] = [
-  {
-    id: 'hk4e',
-    name: '原神',
-    pages: ['home', 'files', 'version-compare', 'usm-history'],
-    domains: ['autopatchcn.yuanshen.com'],
-    audioLangs: ['zh-cn', 'en-us', 'ja-jp', 'ko-kr'],
-    features: ['usm-decode'],
-  },
-  {
-    id: 'hkrpg',
-    name: '崩坏：星穹铁道',
-    pages: ['home', 'files', 'version-compare', 'usm-history'],
-    domains: ['autopatchcn.bhsr.com'],
-  },
-  {
-    id: 'nap',
-    name: '绝区零',
-    pages: ['home', 'files', 'version-compare', 'usm-history'],
-    domains: ['autopatchcn.juequling.com'],
-    audioLangs: ['zh-cn', 'en-us', 'ja-jp', 'ko-kr'],
-  },
-  {
-    id: 'bh3',
-    name: '崩坏3',
-    pages: ['home', 'files', 'version-compare'],
-    domains: ['autopatchcn.bh3.com'],
-  },
-  {
-    id: 'hyg',
-    name: '星布谷地',
-    pages: ['home', 'files', 'version-compare'],
-    domains: ['autopatchcn.hygxbgd.com'],
-    audioLangs: ['zh-cn', 'en-us', 'ja-jp', 'ko-kr'],
-  },
-]
+export { GameList, USM_AUDIO_LANGS } from '@/constants/games'
 
 export const PageList: AppPage[] = [
   { id: 'home', name: '主页', component: () => import('@/views/pages/Home.vue') },
@@ -69,12 +35,6 @@ export const AUDIO_LANG_LABELS: Record<string, string> = {
   'en-us': '英语',
   'ja-jp': '日语',
   'ko-kr': '韩语',
-}
-
-export const CHUNK_ONLY_THRESHOLDS: Record<string, string> = {
-  hk4e: '5.6.0',
-  bh3: '8.5.0',
-  hkrpg: '4.5.0',
 }
 
 export const API_BASE = import.meta.env.VITE_API_BASE || '.'

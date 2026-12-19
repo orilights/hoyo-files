@@ -334,7 +334,7 @@ export function getGameZipSource(vd: VersionData | null | undefined): ZipSource 
   if (vd.game?.full) {
     return { label: '游戏包', parts: [vd.game.full] }
   }
-  if (vd.game?.segments?.length) {
+  if (vd.game?.segments?.length && !/\.7z\.\d+$/i.test(vd.game.segments[0].name)) {
     return { label: `游戏包分卷`, parts: vd.game.segments }
   }
   return null
