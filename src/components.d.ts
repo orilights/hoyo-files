@@ -45,6 +45,7 @@ declare module 'vue' {
     LucideInbox: typeof import('@lucide/vue')['Inbox']
     LucideLayers: typeof import('@lucide/vue')['Layers']
     LucideLink: typeof import('@lucide/vue')['Link']
+    LucideList: typeof import('@lucide/vue')['List']
     LucideLoader2: typeof import('@lucide/vue')['Loader2']
     LucideLoaderCircle: typeof import('@lucide/vue')['LoaderCircle']
     LucideMaximize: typeof import('@lucide/vue')['Maximize']

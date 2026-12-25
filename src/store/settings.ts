@@ -7,6 +7,7 @@ export type MkvAudioCodec = 'wav' | 'flac'
 
 export const useSettings = defineStore('settings', () => {
   const theme = ref<Theme>('device')
+  const diffView = ref<'folder' | 'flat'>('folder')
   const usmPlayerVolume = ref(0.5)
   const usmDefaultAudioLang = ref<UsmAudioLang>('zh-cn')
   const mkvExportLang = ref<MkvExportLang>('all')
@@ -46,9 +47,9 @@ export const useSettings = defineStore('settings', () => {
     setTheme(isDark.value ? 'light' : 'dark')
   }
 
-  return { theme, isDark, usmPlayerVolume, usmDefaultAudioLang, mkvExportLang, mkvAudioCodec, initTheme, setTheme, cycleTheme }
+  return { theme, diffView, isDark, usmPlayerVolume, usmDefaultAudioLang, mkvExportLang, mkvAudioCodec, initTheme, setTheme, cycleTheme }
 }, {
   persist: {
-    pick: ['theme', 'usmPlayerVolume', 'usmDefaultAudioLang', 'mkvExportLang', 'mkvAudioCodec'],
+    pick: ['theme', 'diffView', 'usmPlayerVolume', 'usmDefaultAudioLang', 'mkvExportLang', 'mkvAudioCodec'],
   },
 })

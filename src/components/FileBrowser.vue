@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { FileBrowserAudioOption, FileBrowserSource, GameFileRecord } from '@/types'
+import { useSettings } from '@/store/settings'
 import { formatBytes, highlightText } from '@/utils/file'
 
 type ChangeType = 'added' | 'changed' | 'deleted' | 'unchanged'
@@ -46,6 +47,7 @@ const emit = defineEmits<{
   extractZipFile: [payload: { file: GameFileRecord, version: string }]
 }>()
 
+const settings = useSettings()
 const currentPath = ref<string[]>([])
 const searchQuery = ref('')
 const changeTypeFilter = ref<Exclude<ChangeType, 'unchanged'> | null>(null)
@@ -256,16 +258,49 @@ function getFolderColor(stats: DiffFolderStats) {
   return 'text-blue-600 dark:text-blue-400'
 }
 
-function getFolderDiffStats(folderPath: string): DiffFolderStats {
-  const prefix = `${folderPath}/`
+const query = computed(() => searchQuery.value.trim().toLowerCase())
+const shouldUseFlatList = computed(() => isDiffMode.value ? settings.diffView === 'flat' : !!query.value)
+
+const matchedFiles = computed(() => {
+  const type = isDiffMode.value ? changeTypeFilter.value : null
+  const keyword = query.value
+  if (!type && !keyword)
+    return browserFiles.value
+  return browserFiles.value.filter(file =>
+    (!type || file.changeType === type) && (!keyword || file.remoteName.toLowerCase().includes(keyword)),
+  )
+})
+
+const directoryPrefix = computed(() => currentPath.value.length ? `${currentPath.value.join('/')}/` : '')
+const scope = computed(() => {
+  const prefix = directoryPrefix.value
+  if (shouldUseFlatList.value || !prefix)
+    return matchedFiles.value
+  return matchedFiles.value.filter(file => file.remoteName.startsWith(prefix))
+})
+
+const groups = computed(() => {
+  const folders = new Map<string, BrowserFileItem[]>()
+  for (const file of scope.value) {
+    const rest = file.remoteName.slice(directoryPrefix.value.length)
+    const slash = rest.indexOf('/')
+    if (slash < 0)
+      continue
+    const name = rest.slice(0, slash)
+    if (!folders.has(name))
+      folders.set(name, [])
+    folders.get(name)!.push(file)
+  }
+  return folders
+})
+
+function getFolderDiffStats(files: BrowserFileItem[]): DiffFolderStats {
   let added = 0
   let changed = 0
   let deleted = 0
   let sizeDelta = 0
 
-  for (const file of browserFiles.value) {
-    if (!file.remoteName.startsWith(prefix))
-      continue
+  for (const file of files) {
     if (file.changeType === 'added') {
       added++
       sizeDelta += file.sourceB?.fileSize ?? 0
@@ -284,17 +319,14 @@ function getFolderDiffStats(folderPath: string): DiffFolderStats {
 }
 
 const currentDirItems = computed(() => {
-  const prefix = currentPath.value.length ? `${currentPath.value.join('/')}/` : ''
+  const prefix = directoryPrefix.value
 
   if (!isDiffMode.value) {
     const folderStats = new Map<string, NormalFolderStats>()
     const seenSubfolders = new Map<string, Set<string>>()
     const files: BrowserFileItem[] = []
 
-    for (const file of browserFiles.value) {
-      if (!file.remoteName.startsWith(prefix))
-        continue
-
+    for (const file of scope.value) {
       const rest = file.remoteName.slice(prefix.length)
       const slashIdx = rest.indexOf('/')
       if (slashIdx === -1) {
@@ -331,76 +363,14 @@ const currentDirItems = computed(() => {
     }
   }
 
-  const allFolders = new Set<string>()
-  const matchedFolders = new Set<string>()
-  const files: BrowserFileItem[] = []
-
-  for (const file of browserFiles.value) {
-    if (!file.remoteName.startsWith(prefix))
-      continue
-
-    const rest = file.remoteName.slice(prefix.length)
-    const slashIdx = rest.indexOf('/')
-    if (slashIdx === -1) {
-      if (!changeTypeFilter.value || file.changeType === changeTypeFilter.value)
-        files.push(file)
-      continue
-    }
-
-    const folderName = rest.slice(0, slashIdx)
-    allFolders.add(folderName)
-    if (!changeTypeFilter.value || file.changeType === changeTypeFilter.value)
-      matchedFolders.add(folderName)
-  }
-
-  const folderNames = changeTypeFilter.value ? matchedFolders : allFolders
-
   return {
-    folders: [...folderNames].sort((a, b) => a.localeCompare(b)).map(name => ({
+    folders: [...groups.value.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, files]) => ({
       name,
       normalStats: null,
-      diffStats: getFolderDiffStats(`${prefix}${name}`),
+      diffStats: getFolderDiffStats(files),
     })),
-    files: files.sort((a, b) => a.remoteName.localeCompare(b.remoteName)),
+    files: scope.value.filter(file => !file.remoteName.includes('/', prefix.length)),
   }
-})
-
-const shouldUseFlatList = computed(() => {
-  return !!searchQuery.value.trim() || !!(isDiffMode.value && changeTypeFilter.value)
-})
-
-const flatResults = computed<BrowserFileItem[]>(() => {
-  const query = searchQuery.value.trim().toLowerCase()
-  if (!shouldUseFlatList.value)
-    return []
-
-  return browserFiles.value.filter((file) => {
-    if (isDiffMode.value && changeTypeFilter.value && file.changeType !== changeTypeFilter.value)
-      return false
-    if (!query)
-      return true
-    return file.remoteName.toLowerCase().includes(query)
-  })
-})
-
-const directoryPrefix = computed(() => currentPath.value.length ? `${currentPath.value.join('/')}/` : '')
-const scope = computed(() => shouldUseFlatList.value
-  ? flatResults.value
-  : browserFiles.value.filter(file => file.remoteName.startsWith(directoryPrefix.value)))
-
-const groups = computed(() => {
-  const folders = new Map<string, BrowserFileItem[]>()
-  for (const file of scope.value) {
-    const rest = file.remoteName.slice(directoryPrefix.value.length)
-    const slash = rest.indexOf('/')
-    if (slash < 0)
-      continue
-    const name = rest.slice(0, slash)
-    if (!folders.has(name))
-      folders.set(name, [])
-    folders.get(name)!.push(file)
-  }
-  return folders
 })
 
 function countChecked(files: BrowserFileItem[]) {
@@ -490,8 +460,8 @@ const diffFileInfoPanels = computed<FileInfoPanelItem[]>(() => {
 <template>
   <div class="flex min-h-0 flex-1 overflow-hidden">
     <div class="flex min-w-0 flex-1 flex-col border-r border-gray-200 dark:border-gray-700">
-      <div class="flex shrink-0 items-center gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-700 dark:bg-gray-800/50">
-        <div class="relative flex-1">
+      <div class="flex shrink-0 items-center gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-700 dark:bg-gray-800/50" :class="{ 'flex-wrap': isDiffMode }">
+        <div class="relative flex-1" :class="{ 'min-w-32': isDiffMode }">
           <LucideSearch class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
           <input
             v-model="searchQuery"
@@ -499,6 +469,21 @@ const diffFileInfoPanels = computed<FileInfoPanelItem[]>(() => {
             placeholder="搜索文件"
             class="w-full rounded-lg border border-gray-200 bg-white py-1.5 pl-7 pr-3 text-sm text-gray-700 placeholder-gray-400 focus:border-blue-400 focus:outline-none dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:placeholder-gray-500"
           >
+        </div>
+        <div v-if="isDiffMode" role="group" aria-label="视图切换" class="flex shrink-0 rounded-lg border border-gray-200 bg-white p-0.5 dark:border-gray-600 dark:bg-gray-800">
+          <button
+            v-for="view in (['folder', 'flat'] as const)"
+            :key="view"
+            type="button"
+            :title="view === 'folder' ? '文件夹视图' : '平铺视图'"
+            :aria-label="view === 'folder' ? '文件夹视图' : '平铺视图'"
+            :aria-pressed="settings.diffView === view"
+            class="rounded-md p-1.5 text-gray-500 transition-colors hover:bg-gray-100 aria-pressed:bg-blue-100 aria-pressed:text-blue-600 dark:text-gray-400 dark:hover:bg-gray-700 dark:aria-pressed:bg-blue-900/50 dark:aria-pressed:text-blue-400"
+            @click="settings.diffView = view"
+          >
+            <LucideFolder v-if="view === 'folder'" class="h-4 w-4" />
+            <LucideList v-else class="h-4 w-4" />
+          </button>
         </div>
         <template v-if="audioOptions.length">
           <div class="h-4 w-px bg-gray-200 dark:bg-gray-700" />
@@ -634,7 +619,7 @@ const diffFileInfoPanels = computed<FileInfoPanelItem[]>(() => {
               :indeterminate="scopeCount > 0 && scopeCount < scope.length"
               @change="toggleFiles(scope)"
             >
-            {{ shouldUseFlatList ? '全选筛选结果' : '全选（含子目录）' }}
+            {{ shouldUseFlatList ? (query || changeTypeFilter ? '全选筛选结果' : '全选所有文件') : '全选（含子目录）' }}
           </label>
           <template v-if="checked.size">
             <span>已选 {{ checked.size }} 项 ·
@@ -664,11 +649,11 @@ const diffFileInfoPanels = computed<FileInfoPanelItem[]>(() => {
         />
         <template v-if="shouldUseFlatList">
           <div class="shrink-0 border-b border-gray-200 px-3 py-1.5 text-xs text-gray-400 dark:border-gray-700 dark:text-gray-500">
-            {{ searchQuery.trim() ? '找到' : '筛选到' }} {{ flatResults.length.toLocaleString() }} 个文件
+            {{ query ? '找到' : changeTypeFilter ? '筛选到' : '共' }} {{ matchedFiles.length.toLocaleString() }} 个文件
           </div>
           <div class="min-h-0 flex-1 overflow-y-auto">
             <div
-              v-for="file in flatResults"
+              v-for="file in matchedFiles"
               :key="file.remoteName"
               class="flex cursor-pointer items-center gap-2 border-b border-gray-100 px-3 py-2 text-sm hover:bg-gray-50 dark:border-gray-800 dark:hover:bg-gray-800/60"
               :class="selectedFile?.remoteName === file.remoteName ? 'bg-blue-50 dark:bg-blue-900/20' : ''"
@@ -679,7 +664,7 @@ const diffFileInfoPanels = computed<FileInfoPanelItem[]>(() => {
               <span class="min-w-0 break-all text-xs" :class="getFileColor(file.changeType)" v-html="highlightText(file.remoteName, searchQuery)" />
               <span class="ml-auto shrink-0 text-xs text-gray-400 dark:text-gray-500">{{ getFileDisplaySize(file) }}</span>
             </div>
-            <div v-if="flatResults.length === 0" class="py-8 text-center text-sm text-gray-400 dark:text-gray-500">
+            <div v-if="matchedFiles.length === 0" class="py-8 text-center text-sm text-gray-400 dark:text-gray-500">
               无匹配文件
             </div>
           </div>
@@ -775,7 +760,7 @@ const diffFileInfoPanels = computed<FileInfoPanelItem[]>(() => {
               v-if="currentDirItems.folders.length === 0 && currentDirItems.files.length === 0"
               class="py-8 text-center text-sm text-gray-400 dark:text-gray-500"
             >
-              此目录为空
+              {{ query || changeTypeFilter ? '当前目录下无匹配文件' : '此目录为空' }}
             </div>
           </div>
         </template>
